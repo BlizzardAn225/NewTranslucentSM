@@ -20,7 +20,7 @@
 | 开关 ×3 | 隐藏搜索栏、隐藏白色边框、隐藏推荐区 |
 | 设置入口 | 开始菜单底栏的铅笔按钮（电源按钮左侧）→ 弹出设置面板 |
 | 中英双语界面 | 跟随系统语言；注册表 `Language=zh/en` 可强制 |
-| 开机自启 | 见下文 |
+| 开机自启 + 常驻看护 | 见下文；重启资源管理器 / 开始菜单进程重建后自动恢复 |
 
 ## 参数含义（重要）
 
@@ -30,9 +30,17 @@
 
 ## 使用
 
+一键方式（推荐）：双击发布包中的 `register.cmd`，无需管理员。
+
+手动方式：
+
 1. 把 `StartTAP.dll`、`start.exe` 放同一个目录。
 2. 运行 `start.exe`（等 StartMenuExperienceHost 起来，最多等 30 秒）。
 3. 打开开始菜单即可看到效果；点底栏铅笔按钮调参数，改动立即生效并写入注册表。
+
+升级时，把新版 `start.exe` 和 `StartTAP.dll` 一起解压后再运行新版 `start.exe` 或同目录的
+`register.cmd`。检测到文件变更时，安装器会刷新登录自启文件、重启当前用户的开始菜单进程，
+并验证新版 DLL 已载入。已保存的设置会保留，重复运行同一版本会保留当前开始菜单进程。
 
 设置保存在 `HKCU\SOFTWARE\TranslucentSM`：
 
@@ -44,39 +52,48 @@
 | `Language` | 字符串 `zh` / `en` | 强制界面语言（不设=跟随系统） |
 | `GearAutoPlace` | DWORD 0/1 | 设置按钮自动摆位（默认开；0=旧的固定位置） |
 
-## 开机自启与文件清单
+## 开机自启、常驻看护与文件清单
 
-运行一次 `start.exe` 即完成安装：把 **自身**（改名 `TranslucentSM.exe`）和 **`StartTAP.dll`**
-复制到 `shell:startup` 目录，Windows 登录时直接运行该 exe 完成注入（无 VBS、不闪窗口、运行完即退出）。
-再次运行会刷新这两个副本（升级）。移动工具目录不影响已部署的自启。
+运行一次 `start.exe`（或双击 `register.cmd`）即完成安装：把 **自身**（改名 `TranslucentSM.exe`）和 **`StartTAP.dll`**
+复制到 `shell:startup` 目录。Windows 登录时运行该 exe，它**常驻后台做看护**（GUI 子系统、无窗口、内存约 10 MB）：
 
-**开机登录进入桌面后，几秒内即自动注入成功**（`TranslucentSM.exe` 会等 `StartMenuExperienceHost.exe` 起来，最多等 30 秒），无需任何手动操作；注入完成后它自行退出。
+- 每秒检查 `StartMenuExperienceHost.exe`，新实例出现即在 1~2 秒内自动注入；
+- **重启资源管理器、开始菜单进程被结束 / 崩溃后，效果自动恢复**，与 ExplorerBlurMica
+  注册进 explorer 的持久化思路一致；
+- 每个宿主进程只注入一次（模块级查重 + 注册表指纹兜底，不会重复注入）。
+
+再次运行会刷新这两个副本（升级）；若 `Startup` 里的 DLL 正被开始菜单进程占用，
+会自动重启该进程释放文件后重试。移动工具目录不影响已部署的自启。
 
 ### 写入的文件
 
 | 位置 | 内容 |
 | --- | --- |
-| `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\TranslucentSM.exe` | 自启动副本（登录时运行一次后退出） |
+| `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\TranslucentSM.exe` | 自启动副本（登录时启动，常驻看护） |
 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\StartTAP.dll` | TAP 副本（供上面的 exe 注入使用） |
-| `%TEMP%\TranslucentSM.log` | 调试日志 |
+| `%TEMP%\TranslucentSM.log` | 调试日志（`[exe]` 行来自看护，其余来自 TAP） |
 | 工具目录 | `start.exe`、`StartTAP.dll`（你自己放的那套） |
 
 ### 写入的注册表（仅当前用户）
 
 `HKCU\SOFTWARE\TranslucentSM`：`TintOpacity`、`TintLuminosityOpacity`（DWORD 0-100），
 `HideSearch` / `HideBorder` / `HideRecommended` / `GearAutoPlace`（DWORD 0/1），
-`Language`（字符串 `zh`/`en`）。
+`Language`（字符串 `zh`/`en`），以及注入去重用的 `LastInjectedPid` / `LastInjectTime`。
 
 ### 运行时涉及的进程
 
 | 进程 | 说明 |
 | --- | --- |
-| `StartMenuExperienceHost.exe` | 系统的开始菜单进程，`StartTAP.dll` 注入其中；**在任务管理器结束它 → 全部 XAML 修改立即还原**（系统会自动把它拉起，之后不再注入，效果消失） |
-| `TranslucentSM.exe` | 登录时运行一次做注入，随后自动退出，不常驻 |
+| `StartMenuExperienceHost.exe` | 系统的开始菜单进程，`StartTAP.dll` 注入其中；在任务管理器结束它 → 系统自动拉起新进程，**看护随即自动重新注入，效果不丢** |
+| `TranslucentSM.exe` | 登录时启动的常驻看护（无窗口），负责对每个新的开始菜单进程自动注入 |
 
-### 手动卸载
+### 卸载
 
-1. 任务管理器结束 `StartMenuExperienceHost.exe`（开始菜单自动重启，效果随之消失）。
+双击 `uninstall.cmd`（停看护、删自启、清设置、重启开始菜单进程还原）。
+
+手动卸载等价操作：
+
+1. 任务管理器结束 `TranslucentSM.exe`（看护）。
 2. 删除 `Startup` 目录下的 `TranslucentSM.exe` 和 `StartTAP.dll`。
 3. 删除工具目录。
 4. （可选）删除注册表 `HKCU\SOFTWARE\TranslucentSM` 与 `%TEMP%\TranslucentSM.log`。
@@ -92,7 +109,7 @@ python build\build_adapted.py
 ```
 
 或双击 `build\build.cmd`。产物在 `build_out\`：`StartTAP.dll`、`start.exe`（x64，静态 CRT，无第三方依赖）。
-完整编译日志写到 `build_out\build.log`。
+完整编译日志写到 `build_out\build.log`。`deploy\` 是一键安装/卸载脚本（`register.cmd`、`uninstall.cmd`、`ReadMe.txt`），随产物一起发布。
 
 ## 杀软提示
 

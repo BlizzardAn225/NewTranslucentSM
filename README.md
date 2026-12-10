@@ -21,7 +21,7 @@ Since my computer does not update the system frequently, it is difficult for me 
 | Toggles ×3 | Hide search bar, hide white border, hide recommended section |
 | Settings entry | Pencil button in the Start menu bottom bar (left of the power button) → opens settings panel |
 | Bilingual Chinese/English UI | Follows system language; registry `Language=zh/en` can force it |
-| Auto-start on boot | See below |
+| Auto-start + resident watcher | See below; the effect auto-recovers after restarting Explorer / the Start menu process |
 
 ## Parameter meanings (important)
 
@@ -31,9 +31,18 @@ Since my computer does not update the system frequently, it is difficult for me 
 
 ## Usage
 
+Run `register.cmd` from the release package as a regular user.
+
+Manual:
+
 1. Put `StartTAP.dll` and `start.exe` in the same directory.
 2. Run `start.exe` (wait for StartMenuExperienceHost to start, up to 30 seconds).
 3. Open the Start menu to see the effect; click the pencil button in the bottom bar to adjust parameters. Changes take effect immediately and are written to the registry.
+
+To update, extract the new `start.exe` and `StartTAP.dll` together and run that `start.exe` or
+`register.cmd` from the same directory. When the files have changed, the installer refreshes the
+Startup copies, restarts the current user's Start menu, and verifies that it loads the new DLL.
+Your settings are preserved. Running the same version again leaves the current Start menu running.
 
 Settings are stored in `HKCU\SOFTWARE\TranslucentSM`:
 
@@ -45,39 +54,49 @@ Settings are stored in `HKCU\SOFTWARE\TranslucentSM`:
 | `Language` | String `zh` / `en` | Force UI language (unset = follow system) |
 | `GearAutoPlace` | DWORD 0/1 | Auto-placement of settings button (default on; 0 = old fixed position) |
 
-## Auto-start on boot and file list
+## Auto-start, resident watcher and file list
 
-Running `start.exe` once completes installation: it copies **itself** (renamed to `TranslucentSM.exe`) and **`StartTAP.dll`**
-to the `shell:startup` directory. At Windows login, the exe runs directly to perform injection (no VBS, no window flash, exits after running).
-Running it again refreshes these two copies (upgrade). Moving the tool directory does not affect the already deployed auto-start.
+Running `start.exe` once (or double-clicking `register.cmd`) completes installation: it copies **itself** (renamed to `TranslucentSM.exe`) and **`StartTAP.dll`**
+to the `shell:startup` directory. At Windows login the exe runs and **stays resident as a watcher**
+(GUI-subsystem, no window, ~10 MB RAM):
 
-**After logging in to the desktop at boot, injection succeeds automatically within a few seconds** (`TranslucentSM.exe` waits for `StartMenuExperienceHost.exe` to start, up to 30 seconds), with no manual operation required; after injection completes, it exits by itself.
+- Every second it checks for `StartMenuExperienceHost.exe`; a new instance is injected within 1-2 seconds.
+- **Restarting Explorer, or the Start menu process being killed / crashing, auto-recovers** -
+  the same persistent idea as ExplorerBlurMica registering itself into explorer.exe.
+- Each host process is injected at most once (module-level check plus a registry fingerprint fallback; no double injection).
+
+Running it again refreshes these two copies (upgrade); if the `Startup` DLL is currently mapped by the Start
+menu process, it restarts that process to unlock the files and retries. Moving the tool directory does not affect the already deployed auto-start.
 
 ### Files written
 
 | Location | Content |
 | --- | --- |
-| `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\TranslucentSM.exe` | Auto-start copy (runs once at login, then exits) |
+| `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\TranslucentSM.exe` | Auto-start copy (starts at login, stays resident as watcher) |
 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\StartTAP.dll` | TAP copy (used for injection by the exe above) |
-| `%TEMP%\TranslucentSM.log` | Debug log |
+| `%TEMP%\TranslucentSM.log` | Debug log (`[exe]` lines come from the watcher, the rest from the TAP) |
 | Tool directory | `start.exe`, `StartTAP.dll` (the set you placed yourself) |
 
 ### Registry written (current user only)
 
 `HKCU\SOFTWARE\TranslucentSM`: `TintOpacity`, `TintLuminosityOpacity` (DWORD 0-100),
 `HideSearch` / `HideBorder` / `HideRecommended` / `GearAutoPlace` (DWORD 0/1),
-`Language` (string `zh`/`en`).
+`Language` (string `zh`/`en`), plus `LastInjectedPid` / `LastInjectTime` used for injection de-duplication.
 
 ### Processes involved at runtime
 
 | Process | Description |
 | --- | --- |
-| `StartMenuExperienceHost.exe` | The system Start menu process, into which `StartTAP.dll` is injected; **ending it in Task Manager → all XAML modifications are immediately restored** (the system will automatically restart it, after which injection no longer occurs and the effect disappears) |
-| `TranslucentSM.exe` | Runs once at login to perform injection, then exits automatically and does not stay resident |
+| `StartMenuExperienceHost.exe` | The system Start menu process, into which `StartTAP.dll` is injected; ending it in Task Manager → Windows restarts it automatically and **the watcher re-injects within seconds, the effect is kept** |
+| `TranslucentSM.exe` | Resident watcher started at login (no window); injects the TAP into every new Start menu process |
 
-### Manual uninstall
+### Uninstall
 
-1. End `StartMenuExperienceHost.exe` in Task Manager (the Start menu restarts automatically and the effect disappears).
+Double-click `uninstall.cmd` (stops the watcher, removes auto-start files, clears settings, restarts the Start menu process clean).
+
+Manual equivalent:
+
+1. End `TranslucentSM.exe` (the watcher) in Task Manager.
 2. Delete `TranslucentSM.exe` and `StartTAP.dll` in the `Startup` directory.
 3. Delete the tool directory.
 4. (Optional) Delete the registry `HKCU\SOFTWARE\TranslucentSM` and `%TEMP%\TranslucentSM.log`.
@@ -93,7 +112,8 @@ python build\build_adapted.py
 ```
 
 Or double-click `build\build.cmd`. Outputs are in `build_out\`: `StartTAP.dll`, `start.exe` (x64, static CRT, no third-party dependencies).
-The full build log is written to `build_out\build.log`.
+The full build log is written to `build_out\build.log`. `deploy\` holds the one-click install/uninstall scripts
+(`register.cmd`, `uninstall.cmd`, `ReadMe.txt`) to ship next to the binaries.
 
 ## Antivirus notice
 

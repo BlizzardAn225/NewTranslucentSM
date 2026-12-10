@@ -27,8 +27,6 @@ namespace
 	const wchar_t* const kRecMore[] = { L"ShowMoreSuggestions", L"ShowMoreSuggestionsButton", nullptr };
 	const wchar_t* const kPinnedList[] = { L"StartMenuPinnedList", nullptr };
 	const wchar_t* const kNavPaneList[] = { L"NavigationPanePlacesListView", nullptr };
-	const wchar_t* const kPowerButton[] = { L"PowerButton", nullptr };
-	const wchar_t* const kGearButton[] = { L"TranslucentSMSettings", nullptr };
 	const wchar_t* const kRootPanel[] = { L"RootPanel", nullptr };
 	const wchar_t* const kTopLevelRoot[] = { L"TopLevelRoot", nullptr };
 
@@ -243,45 +241,15 @@ namespace
 	// 设置面板（25H2 挂在底栏 RootPanel；22H2 走旧路径）
 	void InstallSettingsPanel(DependencyObject const& treeRoot);
 
-	// 铅笔定位：做成固定夹图标队列里等宽的一格，紧挨最左侧图标，
-	// 间距取图标之间的标准间距。全部按 XAML 的 DIP 计算，分辨率 / 缩放比例无关；
-	// 图标增减后可重复调用（轮询里会重新摆位）。
-	// 铅笔摆位：纯布局，不做任何测量 / 坐标变换（上一版 0xC0000005 的嫌疑路径已全部移除）。
-	// RootPanel 列定义实测为 [Star, 12px, Auto, Auto]，用户头像 col0、图标队列 col2、电源 col3。
-	// 铅笔跨 col0+col1、靠右、右边距 0 → 右边缘恒等于图标队列左边缘，
-	// 队列增减图标（设置 / 下载 / 文件资源管理器…）时由 Grid 自动跟随。
-	void PositionGearBesidePlaces(DependencyObject const& sceneRoot)
+	// 底栏四列依次为用户头像、间隔、快捷按钮和电源按钮。
+	bool HasPlacesColumns(Grid const& footer)
 	{
-		if (!sceneRoot) return;
-		if (GetVal(L"GearAutoPlace", 1) != 1) return;   // 默认开；设为 0 退回旧的固定位
-		auto bt = FindFirstByName(sceneRoot, kGearButton).try_as<Button>();
-		if (!bt) return;
-
-		try
-		{
-			auto grid = VisualTreeHelper::GetParent(bt).try_as<Grid>();
-			if (!grid || grid.Name() != L"RootPanel") return;
-			if (grid.ColumnDefinitions().Size() < 3) return;   // 布局形状不符就不动
-
-			Grid::SetRow(bt, 0);
-			Grid::SetColumn(bt, 0);
-			Grid::SetColumnSpan(bt, 2);
-			bt.HorizontalAlignment(HorizontalAlignment::Right);
-			bt.VerticalAlignment(VerticalAlignment::Center);
-			bt.Width(40);                      // 与固定夹图标格等宽，微调看实际效果
-			bt.Margin(Thickness{ 0, 0, 0, 0 });
-
-			static bool logged = false;
-			if (!logged)
-			{
-				logged = true;
-				TsmLog(L"gear placed: layout-only (col0 span2, right-aligned)");
-			}
-		}
-		catch (...)
-		{
-			TsmLog(L"PositionGearBesidePlaces failed");
-		}
+		auto columns = footer.ColumnDefinitions();
+		return columns.Size() == 4 &&
+			columns.GetAt(0).Width().GridUnitType == GridUnitType::Star &&
+			columns.GetAt(1).Width().GridUnitType == GridUnitType::Pixel &&
+			columns.GetAt(2).Width().GridUnitType == GridUnitType::Auto &&
+			columns.GetAt(3).Width().GridUnitType == GridUnitType::Auto;
 	}
 
 	// 一次性布局诊断：只读属性，不做测量 / 变换
@@ -525,8 +493,6 @@ void VisualTreeWatcher::PollUiLayer()
 						}
 						int budget = 4000;
 						WalkAndApply(dep, 0, budget);
-						// 固定夹图标增减后重新摆位（幂等）
-						PositionGearBesidePlaces(dep);
 						DumpRootPanelLayoutOnce(dep);
 					}
 					catch (...) { TsmLog(L"poll: lambda exception"); }
@@ -561,8 +527,9 @@ HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation relation, Visu
 
 			ApplyToElement(el, name, type);
 
-			// 设置面板：25H2 挂 RootPanel（22H2 时 RootPanel 存在于 RootGrid 子树里）
-			if (!g_state.panelInstalled && (name == L"RootPanel" || name == L"RootGrid"))
+			// 底栏的子项可能晚于 RootPanel 到达，继续在对应的 Add 事件里尝试挂载。
+			if (!g_state.panelInstalled && (name == L"RootPanel" || name == L"RootGrid" ||
+				name == L"NavigationPanePlacesListView" || name == L"PowerButton"))
 				InstallSettingsPanel(el);
 		}
 		catch (...)
@@ -583,21 +550,39 @@ namespace
 		auto sceneRoot = FindTreeRoot(treeRoot);
 		if (sceneRoot == nullptr) sceneRoot = treeRoot;
 
-		// 挂载点：
-		//  1) RootPanel（底栏 Grid）——首选，PositionGearBesidePlaces 的坐标系就是它，
-		//     铅笔按固定夹图标队列的实际间距摆位；
-		//  2) NavigationPanePlacesListView→Root 旧路径仅作回退（沿用原版偏移）。
 		Panel host = nullptr;
-		Panel rootPanelHost = nullptr;
 		bool useLegacyPlacement = false;
+		bool placeBesidePlaces = false;
 
-		auto rootPanel = FindFirstByName(sceneRoot, kRootPanel);
-		if (rootPanel != nullptr)
-			rootPanelHost = rootPanel.try_as<Panel>();
-		if (rootPanelHost == nullptr)
-			rootPanelHost = treeRoot.try_as<Panel>();   // Add 事件路径：自身可能就是 RootPanel
-
-		host = rootPanelHost;
+		auto footer = treeRoot.try_as<Grid>();
+		if (!footer || footer.Name() != L"RootPanel")
+			footer = FindFirstByName(sceneRoot, kRootPanel).try_as<Grid>();
+		if (footer)
+		{
+			auto parent = VisualTreeHelper::GetParent(footer);
+			auto parentType = parent ? winrt::get_class_name(parent) : hstring{};
+			bool hasPlacesList = false;
+			bool hasPowerButton = false;
+			for (auto const& child : footer.Children())
+			{
+				if (auto element = child.try_as<FrameworkElement>())
+				{
+					hasPlacesList |= element.Name() == L"NavigationPanePlacesListView";
+					hasPowerButton |= element.Name() == L"PowerButton";
+				}
+			}
+			if (hasPlacesList || hasPowerButton ||
+				parentType == L"StartDocked.NavigationPaneView" || parentType == L"StartMenu.NavigationPaneView")
+			{
+				if (GetVal(L"GearAutoPlace", 1) == 1)
+				{
+					placeBesidePlaces = HasPlacesColumns(footer);
+					if (!placeBesidePlaces && !footer.IsLoaded())
+						return; // 等底栏加载完成，再对其他列布局采用固定摆位。
+				}
+				host = footer;
+			}
+		}
 		if (host == nullptr)
 		{
 			auto nvpane = FindFirstByName(sceneRoot, kNavPaneList);
@@ -613,7 +598,6 @@ namespace
 		}
 		if (host == nullptr) return;
 
-		g_state.panelInstalled = true;
 		g_root = sceneRoot;   // 处理器的回退树根（Flyout 里不能从 sender 往上找）
 
 		// 安装时顺手预缓存（找不到也没关系，ApplyToElement / 轮询命中时会补上）
@@ -731,7 +715,7 @@ namespace
 				});
 		}
 
-		// 设置按钮（命名后由 PositionGearBesidePlaces 统一定位）
+		// 设置按钮
 		Button bt;
 		bt.Name(L"TranslucentSMSettings");
 		bt.BorderThickness(Thickness{ 0 });
@@ -751,22 +735,40 @@ namespace
 		flyout.Content(stackPanel);
 		bt.Flyout(flyout);
 
-		host.Children().Append(bt);
-
-		if (!useLegacyPlacement)
-		{
-			// 默认摆位：贴电源按钮左侧（已验证不崩）。
-			// 自动摆位（按固定夹图标队列间距）由 PositionGearBesidePlaces 完成，
-			// 需 GearAutoPlace=1，且只在轮询线程执行。
-			bt.HorizontalAlignment(HorizontalAlignment::Right);
-			bt.VerticalAlignment(VerticalAlignment::Center);
-			bt.Margin({ 0,0,56,0 });
-		}
-		else
+		if (useLegacyPlacement)
 		{
 			bt.Margin({ -40,0,0,0 });   // 旧容器内沿用原版偏移
 		}
+		else
+		{
+			bt.HorizontalAlignment(HorizontalAlignment::Right);
+			bt.VerticalAlignment(VerticalAlignment::Center);
+			if (placeBesidePlaces)
+			{
+				// 第 2 列为空时宽度为 0，铅笔右缘随 Grid 改为紧贴电源列。
+				Grid::SetColumnSpan(bt, 2);
+				bt.Width(40);
+				bt.Margin({ 0,0,0,0 });
+			}
+			else
+			{
+				bt.Margin({ 0,0,56,0 });
+			}
+		}
 
+		g_state.panelInstalled = true; // Append 可能触发 Add 回调。
+		try
+		{
+			host.Children().Append(bt);
+		}
+		catch (...)
+		{
+			g_state.panelInstalled = false;
+			throw;
+		}
+
+		if (placeBesidePlaces)
+			TsmLog(L"gear placed: layout-only (col0 span2, configured before append)");
 		wchar_t msg[128];
 		swprintf_s(msg, L"settings panel installed (legacy=%d)", useLegacyPlacement ? 1 : 0);
 		TsmLog(msg);
